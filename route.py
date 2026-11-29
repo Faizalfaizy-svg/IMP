@@ -65,6 +65,10 @@ def points(scan):
         r = scan[a]
         if r < config.LIDAR_MIN_CM:
             continue
+        # a single stray reading (no neighbour at a similar distance) is noise, not an obstacle
+        n1, n2 = scan[a - 1], scan[(a + 1) % 360]
+        if abs(n1 - r) > 10 and abs(n2 - r) > 10:
+            continue
         f, s = r * _COS[a] - piv, r * _SIN[a]
         if abs(f) <= hl and abs(s) < hw:      # inside the car's own body = the car itself
             continue

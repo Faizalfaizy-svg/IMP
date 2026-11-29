@@ -22,7 +22,10 @@
 #  (LEFT_FWD_PIN, LEFT_BACK_PIN, RIGHT_FWD_PIN, RIGHT_BACK_PIN) - run motor_test.py to find them.
 # =====================================================================
 import os
+import json
 import math
+
+import numpy as np
 import socket
 import threading
 import time
@@ -35,6 +38,7 @@ from battery_study import BatteryStudy
 from delivery import Delivery
 from motors import Motors
 from navigation import AToB, Navigator
+from marker_nav import MarkerTrip
 from mapper import GridMap, HomeMatcher, PathService, abs_pose, path_length, plan, plan_via, rel_pose
 from route import half_len, nose_gap, nose_hit, pivot_offset, points, side_gaps, tail_gap
 from sound_check import SoundCheck
@@ -42,9 +46,11 @@ from sound_check import SoundCheck
 INF_GAP = 1e9
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOG_DIR = os.path.join(HERE, "logs")
+ROUTE_FILE = os.path.join(HERE, "saved_route.json")   # the route you taught (A -> B)
+MAP_FILE = os.path.join(HERE, "saved_map.npy")        # the map made while you taught it
 os.makedirs(LOG_DIR, exist_ok=True)
 
-MODES = ("manual", "auto", "a2b", "delivery", "stop")
+MODES = ("manual", "auto", "a2b", "delivery", "camera", "stop")
 PROBLEMS = {}   # part name -> why it did not start (shown on the web page)
 
 
@@ -59,6 +65,23 @@ def try_start(name, make):
         print("[skip] %s: %s" % (name, e))
         PROBLEMS[name] = str(e)
         return None
+
+
+def simplify(pts, tol):
+    """keep only the corners of a driven path (Douglas-Peucker), tol in cm"""
+    if len(pts) < 3:
+        return list(pts)
+    (x0, y0), (x1, y1) = pts[0], pts[-1]
+    dx, dy = x1 - x0, y1 - y0
+    L = math.hypot(dx, dy) or 1e-9
+    worst, wi = 0.0, 0
+    for i in range(1, len(pts) - 1):
+        d = abs(dy * (pts[i][0] - x0) - dx * (pts[i][1] - y0)) / L
+        if d > worst:
+            worst, wi = d, i
+    if worst <= tol:
+        return [pts[0], pts[-1]]
+    return simplify(pts[:wi + 1], tol)[:-1] + simplify(pts[wi:], tol)
 
 
 class Robot:
@@ -76,8 +99,13 @@ class Robot:
         self.odo_time = time.time()
         self.odo_lock = threading.Lock()
         self.manual_safety = True       # the page's "Safety stop" tick box
+        self.lost = False
+        self.map_quality = -1.0
         self.home_match = None          # what the LiDAR saw at the start point (for coming back exactly)
         self.last_gesture = ("", 0.0)
+        self.trip = MarkerTrip()          # camera + LiDAR delivery (coloured paper at A and B)
+        self.teach = None                 # while you teach a route: list of (x, y) the car drove through
+        self.saved = self._load_route()   # the taught route: {"via": [...], "b": [x, y]}
         self.block_dot = None
         self.gmap = GridMap()           # the real map, built from the LiDAR
         self.plans = PathService(self.gmap)
@@ -130,6 +158,12 @@ class Robot:
             return False
         if m == "delivery":
             return self.start_delivery()
+        if self.trip.active() and m != "camera":
+            self.trip.cancel("camera trip stopped (mode %s)" % m)
+        if m == "camera":
+            if self.delivery.active():
+                self.delivery.cancel("camera trip started")
+            self.trip.start()
         if self.delivery.active():
             self.delivery.cancel("mode changed to %s by %s" % (m, source))
         with self.lock:
@@ -164,6 +198,10 @@ class Robot:
     def on_gesture(self, g):
         print("[gesture] %s   (mode=%s, delivery=%s)" % (g, self.mode, self.delivery.phase))
         self.last_gesture = (g, time.time())
+        if self.mode == "camera":
+            if self.trip.confirm("gesture " + g):
+                self.last_event = "DELIVERY DONE (hand on the gesture sensor) - going back to A"
+            return
         # during a delivery, any swipe at the destination = "received"
         if self.mode == "delivery":
             if self.delivery.confirm("gesture " + g):
@@ -185,6 +223,8 @@ class Robot:
             if self.mode != "manual":
                 if left == 0 and right == 0:
                     return          # "keys released" / window lost focus: do NOT cancel a delivery or auto mode
+                if self.trip.active():
+                    self.trip.cancel("camera trip cancelled because W A S D was used")
                 if self.delivery.active():
                     self.delivery.cancel("manual drive")
                     print("[delivery] cancelled because W A S D was used")
@@ -227,6 +267,79 @@ class Robot:
         self.delivery.home = (0.0, 0.0, 0.0)
         self.home_match = None
 
+    # ---------- TEACH A ROUTE: drive A -> B once with W A S D, the car repeats it ----------
+    def _load_route(self):
+        try:
+            with open(ROUTE_FILE) as f:
+                r = json.load(f)
+            return r if r.get("b") else None
+        except (OSError, ValueError):
+            return None
+
+    def teach_start(self):
+        """the car is at A: start a new map and record where you drive it"""
+        if self.delivery.active():
+            self.delivery.cancel("teaching a route")
+        self.set_mode("manual", "teach")
+        self.reset_position()
+        self.teach = [(0.0, 0.0)]
+        self.last_event = "recording the route - drive to B with W A S D"
+        print("[teach] recording started at A - drive to B with W A S D, then press 'Save B here'")
+
+    def _teach_track(self):
+        if self.teach is None:
+            return
+        x, y, h = self.pose()
+        lx, ly = self.teach[-1]
+        if (x - lx) ** 2 + (y - ly) ** 2 >= 8.0 ** 2:
+            self.teach.append((x, y))
+
+    def teach_save_b(self):
+        if not self.teach:
+            return False, "press '1. Start at A' first"
+        x, y, h = self.pose()
+        pts = simplify(self.teach + [(x, y)], 6.0)
+        if math.hypot(x, y) < 30:
+            return False, "B is less than 30 cm from A - drive further first"
+        self.saved = {"via": [[round(a, 1), round(b, 1)] for a, b in pts[1:-1]],
+                      "b": [round(x, 1), round(y, 1)], "b_heading": round(h, 1)}
+        with open(ROUTE_FILE, "w") as f:
+            json.dump(self.saved, f)
+        try:
+            with self.gmap.lock:
+                np.save(MAP_FILE, self.gmap.L)     # keep the map that belongs to this route
+        except Exception as e:
+            print("[teach] could not save the map:", e)
+        self.teach = None
+        self.last_event = "route saved: A -> B with %d corner(s)" % len(self.saved["via"])
+        print("[teach] B saved -", self.last_event)
+        return True, ""
+
+    def teach_run(self):
+        """the car is back on A, facing the same way as when you started teaching"""
+        if not self.saved:
+            return False, "no route saved yet - teach one first"
+        if self.delivery.active():
+            return False, "a delivery is already running"
+        self.teach = None
+        with self.odo_lock:
+            self.odo = [0.0, 0.0, 0.0]        # the car is back on A (same direction as when you taught it)
+        self.plans.goal = None
+        self.delivery.home = (0.0, 0.0, 0.0)
+        try:                                  # use the map made while teaching (same A, same directions)
+            L = np.load(MAP_FILE)
+            with self.gmap.lock:
+                if L.shape == self.gmap.L.shape:
+                    self.gmap.L = L.astype(np.float32)
+                    self.gmap.updates = max(1, self.gmap.updates)
+        except Exception as e:
+            print("[teach] no saved map (%s) - using the map as it is" % e)
+        via = [tuple(p) for p in self.saved["via"]]
+        b = tuple(self.saved["b"])
+        self.start_delivery(b, via, via + [b])
+        print("[teach] driving the saved route A -> B")
+        return True, ""
+
     def _integrate(self, l, r, dt):
         """update the estimated position from the wheel commands that were really sent"""
         fwd, turn = (l + r) / 2.0, (l - r) / 2.0
@@ -265,15 +378,25 @@ class Robot:
                                 self.odo[1] += new[1] - pose[1]
                                 self.odo[2] = (self.odo[2] + (new[2] - pose[2]) + 180.0) % 360.0 - 180.0
                             continue
-                if self.gmap.updates > 0:
-                    new, gain = self.gmap.match(pose, scan)      # line the scan up with the map
-                    if gain > 0:
-                        with self.odo_lock:
-                            self.odo[0] += new[0] - pose[0]
-                            self.odo[1] += new[1] - pose[1]
-                            self.odo[2] = (self.odo[2] + (new[2] - pose[2]) + 180.0) % 360.0 - 180.0
-                        pose = self.pose()
-                self.gmap.update(pose, scan)
+                # line the scan up with the map; only a scan that FITS is added (no smearing)
+                wide = time.time() - getattr(self, "turn_t", 0.0) < 3.0 or getattr(self, "lost", False)
+                new, q = self.gmap.match(pose, scan, wide)
+                self.map_quality = q
+                if q >= config.MAP_MATCH_OK:
+                    with self.odo_lock:
+                        self.odo[0] += new[0] - pose[0]
+                        self.odo[1] += new[1] - pose[1]
+                        self.odo[2] = (self.odo[2] + (new[2] - pose[2]) + 180.0) % 360.0 - 180.0
+                    pose = self.pose()
+                    self.lost = False
+                elif q >= 0:
+                    self.lost = True                  # did not fit: do not change the map with it
+                    continue
+                if self.delivery.active() and q >= 0:
+                    continue                          # during a delivery the map is kept as it is (only used to find the car)
+                if q < 0 or q >= config.MAP_ADD_OK:
+                    self.gmap.update(pose, scan)
+                self._teach_track()
             except Exception as e:
                 print("[map] error:", e)
 
@@ -336,6 +459,15 @@ class Robot:
                 with self.lock:
                     self.mode = "stop"
                 self.last_event = "delivery finished: " + self.delivery.last_result
+        elif mode == "camera":
+            if self.sound.paused() and config.SOUND_PAUSE_DELIVERY:
+                l, r, why = 0, 0, "paused"
+            else:
+                l, r, why = self.trip.step(d, self.cam, scan)
+            if self.trip.phase == "done":
+                with self.lock:
+                    self.mode = "stop"
+                self.last_event = "camera trip finished: " + self.trip.result
         elif mode == "auto":
             l, r, why = self.nav.step(d, self.cam)
         else:
@@ -343,7 +475,7 @@ class Robot:
 
         # ---- sound check: pause after a clap or alarm ----
         # (only the car driving BY ITSELF pauses. Your own W A S D driving never freezes.)
-        if self.sound.paused() and mode != "manual" and (mode != "delivery" or config.SOUND_PAUSE_DELIVERY):
+        if self.sound.paused() and mode != "manual" and (mode not in ("delivery", "camera") or config.SOUND_PAUSE_DELIVERY):
             l, r = 0, 0
             left = self.sound.seconds_left()
             why = ("Clap / alarm heard - paused. Press Resume" if left < 0
@@ -378,7 +510,7 @@ class Robot:
             "mic_last": self.mic.last_kind if self.mic else None,
             "limits": {"stop": config.STOP_DIST, "slow": config.SLOW_DIST,
                        "side": config.SIDE_DIST},
-            "map": {"occupied": self.gmap.occupied_count()},
+            "map": {"occupied": self.gmap.occupied_count(), "fit": round(getattr(self, "map_quality", -1), 2)},
             "manual_safety": self.manual_safety,
             "block_dot": ({"f": round(self.block_dot[0] + pivot_offset(), 1), "s": round(self.block_dot[1], 1),
                            "r": round(self.block_dot[2], 1)} if self.block_dot else None),
@@ -389,6 +521,12 @@ class Robot:
             "problems": PROBLEMS,
             "sound": self.sound.status(),
             "delivery": self.delivery.status(),
+            "teach": {"recording": self.teach is not None,
+                      "points": [[round(a, 1), round(b, 1)] for a, b in (self.teach or [])][-400:],
+                      "saved": self.saved},
+            "trip": self.trip.status(),
+            "markers_seen": [c for c in (config.MARKER_B_COLOUR, config.MARKER_A_COLOUR)
+                             if self.cam and hasattr(self.cam, "marker") and self.cam.marker(c)],
             "study": self.study.status(),
         }
 
@@ -500,6 +638,15 @@ PAGE = r"""<!DOCTYPE html>
       <button class="m" id="godel">Start delivery to B</button>
       <button class="m" id="clearb">Clear B / points</button>
       <button class="m" id="atA">New map here (car = A)</button>
+      <button class="m" id="body" title="Move everything 40 cm away from the car first">Learn car body</button>
+    </div>
+    <div class="row" style="border:2px solid #fff;border-radius:6px;padding:6px;margin-top:6px">
+      <b>Teach a route:</b>
+      <button class="m" id="tStart">1. Start at A (record)</button>
+      <button class="m" id="tB">2. Save B here</button>
+      <button class="m" id="tRun" style="font-weight:bold">3. Go A &rarr; B (saved route)</button>
+      <span class="small" id="tInfo"></span>
+      <button class="m" id="camtrip" style="font-weight:bold;display:none">Camera + LiDAR delivery</button>
       <label class="small"><input type="checkbox" id="showdots" checked> show what the LiDAR sees now (small dots)</label>
     </div>
     <div class="small">Black = walls and boxes, white = free floor, grey = not seen yet. Grid lines are 50 cm apart.
@@ -526,7 +673,7 @@ PAGE = r"""<!DOCTYPE html>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-const MODES = ["manual", "auto", "a2b", "delivery", "stop"];
+const MODES = ["manual", "auto", "a2b", "delivery", "camera", "stop"];
 
 // ---------- settings that are remembered in this browser ----------
 function load(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } }
@@ -608,13 +755,22 @@ $("stopbtn").onclick = stopAll;
 MODES.forEach(m => {
   const b = document.createElement("button");
   b.className = "m"; b.id = "m_" + m;
-  b.textContent = (m === "a2b" ? "A to B" : (m === "delivery" ? "delivery (object ahead)" : m));
+  b.textContent = (m === "a2b" ? "A to B" : (m === "delivery" ? "delivery (object ahead)" : (m === "camera" ? "camera + LiDAR delivery" : m)));
   b.onclick = () => fetch("/mode/" + m).catch(() => {});
   $("modes").appendChild(b);
 });
 
 let safetyWanted = true, firstPoll = true;
 $("safety").onchange = e => { safetyWanted = e.target.checked; fetch("/safety?on=" + (safetyWanted ? "1" : "0")).catch(() => {}); };
+$("body").onclick = async () => {
+  showToast("Learning the car body - keep 40 cm clear...");
+  const r = await (await fetch("/lidar/learn_body")).json();
+  showToast(r.ok ? "Car body learned ✓ (" + r.angles + " angles ignored)" : r.error);
+};
+$("tStart").onclick = () => fetch("/teach/start").catch(() => {});
+$("tB").onclick = async () => { const r = await (await fetch("/teach/b")).json(); if (!r.ok) showToast(r.error); else showToast("B saved ✓"); };
+$("tRun").onclick = async () => { const r = await (await fetch("/teach/run")).json(); if (!r.ok) showToast(r.error); };
+$("camtrip").onclick = () => fetch("/mode/camera").catch(() => {});
 $("recv").onclick = () => fetch("/delivery/received").catch(() => {});
 $("resume").onclick = () => fetch("/sound/resume").catch(() => {});
 let soundOn = true;
@@ -627,7 +783,8 @@ let pose = { x: 0, y: 0, h: 0 };   // where the car thinks it is
 let car = { hl: 30, hw: 22, piv: 15, avoid: 25, margin: 6 };   // pose = the middle of the car
 let lastScan = null;
 let home = [0, 0, 0];             // the real start point of the delivery
-let lastPhase = "";
+let lastPhase = "", lastTrip = "";
+let teach = null;                  // taught route from the robot
 function showToast(t) {
   const el = $("toast"); el.textContent = t; el.style.display = "block";
   clearTimeout(showToast.tm); showToast.tm = setTimeout(() => el.style.display = "none", 6000);
@@ -648,6 +805,7 @@ function computeView() {
   let xs = [0, pose.x], ys = [0, pose.y];
   if (grid) { xs.push(grid.x, grid.x + grid.w * grid.res); ys.push(grid.y, grid.y + grid.h * grid.res); }
   if (B) { xs.push(B.x); ys.push(B.y); }
+  if (teach && teach.saved) { [teach.saved.b].concat(teach.saved.via).forEach(q => { xs.push(q[0]); ys.push(q[1]); }); }
   const x0 = Math.min(...xs) - 30, x1 = Math.max(...xs) + 30, y0 = Math.min(...ys) - 30, y1 = Math.max(...ys) + 30;
   const w = Math.max(x1 - x0, 250), h = Math.max(y1 - y0, 250);
   const k = Math.min((bm.width - 2 * PAD) / w, (bm.height - 2 * PAD) / h);
@@ -672,6 +830,18 @@ function drawMap() {
   for (let gx2 = Math.ceil(vx0 / 50) * 50; gx2 < vx1; gx2 += 50) { const p = toPx(gx2, 0); bx.beginPath(); bx.moveTo(p[0], 0); bx.lineTo(p[0], bm.height); bx.stroke(); }
   for (let gy2 = Math.ceil(vy0 / 50) * 50; gy2 < vy1; gy2 += 50) { const p = toPx(0, gy2); bx.beginPath(); bx.moveTo(0, p[1]); bx.lineTo(bm.width, p[1]); bx.stroke(); }
   // path
+  // the taught route (dotted) / the route being recorded (solid)
+  if (teach && (teach.recording ? teach.points.length : teach.saved)) {
+    const tp = teach.recording ? teach.points : [[0, 0]].concat(teach.saved.via, [teach.saved.b]);
+    bx.strokeStyle = "#000"; bx.lineWidth = 2; bx.setLineDash(teach.recording ? [] : [2, 4]); bx.beginPath();
+    tp.forEach((q, i) => { const p = toPx(q[0], q[1]); if (i) bx.lineTo(p[0], p[1]); else bx.moveTo(p[0], p[1]); });
+    bx.stroke(); bx.setLineDash([]);
+    if (!teach.recording && !running) {
+      const p = toPx(teach.saved.b[0], teach.saved.b[1]);
+      bx.fillStyle = "#fff"; bx.strokeStyle = "#000"; bx.lineWidth = 3; bx.beginPath(); bx.arc(p[0], p[1], 11, 0, 2 * Math.PI); bx.fill(); bx.stroke();
+      bx.fillStyle = "#000"; bx.font = "bold 13px Arial"; bx.fillText("B", p[0] - 4.5, p[1] + 4.5);
+    }
+  }
   const pth = running ? runPath : (preview || []);
   if (pth.length) {
     bx.strokeStyle = "#000"; bx.lineWidth = 3; bx.setLineDash(running ? [] : [7, 5]); bx.beginPath();
@@ -813,6 +983,9 @@ async function poll() {
     MODES.forEach(m => $("m_" + m).classList.toggle("active", m === s.mode));
     $("reason").textContent = s.reason || "-";
     if (s.car) car = s.car;
+    teach = s.teach || null;
+    if (teach) $("tInfo").textContent = teach.recording ? "RECORDING - drive to B with W A S D, then press 2"
+      : teach.saved ? "Saved route: " + teach.saved.via.length + " corner(s). Put the car on A (same direction) and press 3." : "No route yet: put the car on A and press 1.";
     blockDot = s.block_dot || null;
     if (firstPoll) { firstPoll = false; safetyWanted = !!s.manual_safety; $("safety").checked = safetyWanted; }
     running = !!(s.delivery && ["going", "waiting", "returning", "settling"].includes(s.delivery.phase));
@@ -822,9 +995,19 @@ async function poll() {
     if ((lastPhase === "returning" || lastPhase === "settling") && phNow === "done") showToast("Back at A ✓");
     lastPhase = phNow;
     const ph = s.delivery ? s.delivery.phase : "", bn = $("banner");
-    const msg = ph === "going" ? "Going to B..." : ph === "waiting" ? "At B - hold your hand over the gesture sensor"
+    let msg = ph === "going" ? "Going to B..." : ph === "waiting" ? "At B - hold your hand over the gesture sensor"
       : (ph === "returning" || ph === "settling") ? "DELIVERY DONE ✓ - going back to A" : (ph === "done" && (s.delivery.last_result || "").startsWith("completed")) ? "Back at A - delivery complete" : "";
-    const gs = s.gesture_seen ? "   (gesture sensor saw: " + s.gesture_seen + ")" : "";
+    if (s.trip && s.mode === "camera") {
+      const tp = s.trip.phase, col = s.trip.leg === "B" ? s.trip.b : s.trip.a;
+      msg = tp === "wait" ? "At B - hold your hand over the gesture sensor"
+          : s.trip.leg === "B" ? "Camera trip: going to B (" + col + " paper)" : "DELIVERY DONE ✓ - going back to A (" + col + " paper)";
+      if (lastTrip === "wait" && tp !== "wait") showToast("DELIVERY DONE ✓  going back to A");
+      lastTrip = tp;
+    } else if (lastTrip && lastTrip !== "done" && s.trip && s.trip.phase === "done" && (s.trip.result || "").startsWith("completed")) {
+      showToast("Back at A ✓"); lastTrip = "done";
+    }
+    const seen = (s.markers_seen || []).length ? "   [camera sees: " + s.markers_seen.join(", ") + " paper]" : "";
+    const gs = (s.gesture_seen ? "   (gesture sensor saw: " + s.gesture_seen + ")" : "") + seen;
     bn.style.display = (msg || gs) ? "block" : "none"; bn.textContent = (msg || "") + gs;
     runPath = (s.delivery && s.delivery.path) || [];
     if (s.sound) { soundOn = !!s.sound.enabled; $("snd").textContent = "Sound check: " + (soundOn ? "ON" : "OFF"); }
@@ -984,6 +1167,35 @@ def safety():
     return jsonify(ok=True, on=robot.manual_safety)
 
 
+@app.route("/lidar/learn_body")
+def learn_body():
+    """take everything away from the car (40 cm), then call this: the LiDAR learns which close
+    readings are the car itself and ignores them"""
+    if not robot.lidar_ok():
+        return jsonify(ok=False, error="the LiDAR is not working")
+    n = robot.lidar.learn_body()
+    print("[lidar] learned the car's own body: %d angles ignored" % n)
+    return jsonify(ok=True, angles=n)
+
+
+@app.route("/teach/start")
+def teach_start():
+    robot.teach_start()
+    return jsonify(ok=True)
+
+
+@app.route("/teach/b")
+def teach_b():
+    ok, err = robot.teach_save_b()
+    return jsonify(ok=ok, error=err)
+
+
+@app.route("/teach/run")
+def teach_run():
+    ok, err = robot.teach_run()
+    return jsonify(ok=ok, error=err)
+
+
 @app.route("/position/reset")
 def position_reset():
     """the car is at A now (use this after you move the car by hand)"""
@@ -995,6 +1207,11 @@ def position_reset():
 
 @app.route("/delivery/received")
 def delivery_received():
+    if robot.mode == "camera":
+        ok = robot.trip.confirm("Received button")
+        if ok:
+            robot.last_event = "DELIVERY DONE (Received button) - going back to A"
+        return jsonify(ok=ok)
     ok = robot.delivery.confirm("web page")
     if ok:
         robot.last_event = "DELIVERY DONE (Received button) - going back to A"

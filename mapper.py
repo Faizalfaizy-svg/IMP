@@ -111,45 +111,76 @@ class GridMap:
             self.updates += 1
 
     # ---------- keep the position right ----------
-    def match(self, pose, scan):
-        """Line the scan up with the map. Returns (corrected_pose, how_much_better).
-        Looks only a few cm / degrees around where we think we are."""
+    def _field(self):
+        """'how close to a wall' picture of the map: 1 on a wall, fading to 0 about 10 cm away"""
         with self.lock:
-            if (self.L > OCC_AT).sum() < 40:
-                return pose, 0.0
-            L = np.clip(self.L, -1.0, 3.0)
+            occ = (self.L >= OCC_AT).astype(np.float32)
+            known = np.abs(self.L) > 0.05
+        field = occ.copy()
+        for dy in (-2, -1, 0, 1, 2):
+            for dx in (-2, -1, 0, 1, 2):
+                if dx or dy:
+                    w = math.exp(-((dx * dx + dy * dy) * self.res * self.res) / (2 * 5.0 ** 2))
+                    np.maximum(field, np.roll(np.roll(occ, dy, 0), dx, 1) * w, out=field)
+        return field, known, int(occ.sum())
+
+    def match(self, pose, scan, wide=False):
+        """Line the scan up with the map.  Returns (best_pose, quality 0..1).
+        quality = how much of the scan lies on walls already in the map (0.5+ = a good fit).
+        wide = search further (after a turn, when the heading may be well off)."""
+        field, known, nocc = self._field()
+        if nocc < 40:
+            return pose, -1.0                      # map too new to compare with
         r = np.asarray(scan, np.float32)
         f = r * _COS - pivot_offset()
-        s = r * _SIN
-        body = (np.abs(f) <= half_len()) & (np.abs(s) < config.CAR_HALF_WIDTH_CM)
+        sd = r * _SIN
+        body = (np.abs(f) <= half_len() + 3) & (np.abs(sd) < config.CAR_HALF_WIDTH_CM + 3)
         ok = (r >= config.LIDAR_MIN_CM) & (r <= config.MAP_MAX_RANGE_CM) & ~body
-        if ok.sum() < 60:
-            return pose, 0.0
-        rr, idx = r[ok], _A[ok]
-        dth = np.array([-6, -4, -2, 0, 2, 4, 6], np.float32)
-        dxy = np.array([-10, -5, 0, 5, 10], np.float32)
-        gth, gx, gy = np.meshgrid(dth, dxy, dxy, indexing="ij")
-        gth, gx, gy = gth.ravel(), gx.ravel(), gy.ravel()
+        if ok.sum() < 40:
+            return pose, -1.0
+        rr, idx = r[ok], _A[ok].astype(np.float32)
+        if len(rr) > 220:
+            k = np.linspace(0, len(rr) - 1, 220).astype(int)
+            rr, idx = rr[k], idx[k]
         x, y, h = pose
-        hh = np.radians(h + gth)                                  # (C,)
-        lxc = x + gx - pivot_offset() * np.sin(hh)
-        lyc = y + gy - pivot_offset() * np.cos(hh)
-        ang = np.radians(idx)[None, :] + hh[:, None]              # (C,N)
-        wx = lxc[:, None] + rr[None, :] * np.sin(ang)
-        wy = lyc[:, None] + rr[None, :] * np.cos(ang)
-        ix = np.floor((wx - self.x0) / self.res).astype(int)
-        iy = np.floor((wy - self.y0) / self.res).astype(int)
-        good = (ix >= 0) & (ix < self.n) & (iy >= 0) & (iy < self.n)
-        vals = np.zeros(ix.shape, np.float32)
-        vals[good] = L[iy[good], ix[good]]
-        score = vals.sum(axis=1) - 0.03 * (np.abs(gx) + np.abs(gy)) - 0.08 * np.abs(gth)
-        zero = int(np.argmin(np.abs(gx) + np.abs(gy) + np.abs(gth)))
-        best = int(np.argmax(score))
-        gain = float(score[best] - score[zero])
-        inl = float((vals[best] > 0.9).mean())
-        if best == zero or gain < config.MAP_MATCH_MIN_GAIN or inl < 0.25:
-            return pose, 0.0
-        return (x + float(gx[best]), y + float(gy[best]), (h + float(gth[best]) + 180.0) % 360.0 - 180.0), gain
+        best = np.array([x, y, h], np.float32)
+
+        def score(c):
+            hh = np.radians(c[:, 2])
+            lx = c[:, 0] - pivot_offset() * np.sin(hh)
+            ly = c[:, 1] - pivot_offset() * np.cos(hh)
+            ang = np.radians(idx)[None, :] + hh[:, None]
+            wx = lx[:, None] + rr[None, :] * np.sin(ang)
+            wy = ly[:, None] + rr[None, :] * np.cos(ang)
+            ix = np.floor((wx - self.x0) / self.res).astype(int)
+            iy = np.floor((wy - self.y0) / self.res).astype(int)
+            good = (ix >= 0) & (ix < self.n) & (iy >= 0) & (iy < self.n)
+            v = np.zeros(ix.shape, np.float32)
+            v[good] = field[iy[good], ix[good]]
+            kn = np.zeros(ix.shape, bool)
+            kn[good] = known[iy[good], ix[good]]
+            # rank by how many points sit on walls; quality only counts the part of the room already mapped
+            return v.sum(axis=1), v.sum(axis=1) / np.maximum(kn.sum(axis=1), 1), kn.sum(axis=1)
+
+        stages = ((30.0, 5.0, 24.0, 3.0), (6.0, 2.0, 4.0, 1.0), (2.0, 1.0, 1.0, 0.5)) if wide else \
+                 ((12.0, 4.0, 8.0, 2.0), (4.0, 1.0, 2.0, 0.5))
+        q = 0.0
+        for span, step, rspan, rstep in stages:
+            a = np.arange(-span, span + 0.01, step, dtype=np.float32)
+            b = np.arange(-rspan, rspan + 0.01, rstep, dtype=np.float32)
+            gx, gy, gr = np.meshgrid(a, a, b, indexing="ij")
+            c = np.stack([gx.ravel() + best[0], gy.ravel() + best[1], gr.ravel() + best[2]], axis=1)
+            tot, qual, nk = score(c)
+            # prefer the answer closest to where the wheels say we are: along a long straight
+            # wall every position fits equally well, and then the wheel estimate must win
+            move = np.hypot(c[:, 0] - x, c[:, 1] - y)
+            turn = np.abs((c[:, 2] - h + 180.0) % 360.0 - 180.0)
+            rank = tot / len(rr) - 0.004 * move - 0.008 * turn
+            i = int(np.argmax(rank))
+            best, q = c[i], float(qual[i])
+            if nk[i] < 30:
+                return pose, -1.0              # the scan sees almost only new places: nothing to compare
+        return (float(best[0]), float(best[1]), (float(best[2]) + 180.0) % 360.0 - 180.0), q
 
     # ---------- for the web page ----------
     def classes(self):

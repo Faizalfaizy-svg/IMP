@@ -68,7 +68,7 @@ SLOW_DIST = 60       # cm - closer than this in front: slow down and steer away
 SIDE_DIST = 20       # cm - closer than this on a side: steer away from that side
 
 # ---------------- MANUAL driving (WASD on the web page) ----------------
-MANUAL_BLOCK_CM = 5    # forward / back is blocked if the car's edge is closer than this to something (cm)
+MANUAL_BLOCK_CM = 3    # forward / back is blocked if the car's edge is closer than this to something (cm)
                        # 0 = never block. The page shows "blocked in front" when it happens.
 MANUAL_TIMEOUT = 1.0   # s - stop if no command arrives for this long (0 = never)
 
@@ -135,6 +135,23 @@ SOUND_COOLDOWN = 3         # s - ignore new sounds for this long
 CAMERA_ENABLED = True
 CAMERA_MODEL = "/usr/share/imx500-models/imx500_network_ssd_mobilenetv2_fpnlite_320x320_pp.rpk"
 CAMERA_SIZE = (640, 480)
+CAMERA_LABELS = ["person"]  # the camera only shows / reacts to these things ([] = everything it knows)
+MARKERS_ENABLED = False     # True = also look for coloured paper (Camera + LiDAR delivery button)
+
+# ---------------- CAMERA + LiDAR DELIVERY (coloured paper) ---------------
+# Tape a coloured A4 paper on a box at B, and another colour at A, at camera height.
+# Colours you can use: "red", "orange", "yellow", "green", "blue", "pink"
+MARKER_B_COLOUR = "blue"    # paper at point B (the delivery place)
+MARKER_A_COLOUR = "green"   # paper at point A (home)
+MARKER_MIN_AREA = 0.004     # smallest paper the camera accepts (part of the picture). Bigger = less false alarms
+MARKER_STOP_CM = 20         # stop when the LiDAR says the front of the car is this close
+MARKER_NEAR_AREA = 0.30     # ... or when the paper fills this much of the picture (A4 paper: about 45 cm away)
+MARKER_CENTRE = 0.18        # paper further than this from the middle (-1..1) = turn towards it first
+MARKER_TURN_PULSE = 0.18    # s - small turn, then stop and look again (sharp picture)
+MARKER_LOOK_PAUSE = 0.35    # s - stand still this long between turns while searching
+MARKER_SEARCH_TURNS = 2.0   # give up after spinning this many full circles without seeing the paper
+MARKER_AVOID_DEG = 60       # obstacle (not the paper) in front: turn away this many degrees, then drive past it
+MARKER_PAST_CM = 45         # ... drive this far to get past it
 DETECT_THRESHOLD = 0.55   # min confidence for a detection
 CAM_BLOCK_HEIGHT = 0.40   # object taller than 40% of the image = close
 CAM_CENTRE_WIDTH = 0.40   # middle 40% of the image = "in front of the robot"
@@ -167,7 +184,8 @@ MAP_SIZE_CM = 600           # the map covers this width / length (cm) around poi
 MAP_MAX_RANGE_CM = 250      # only use LiDAR readings closer than this for the map (cm) - far = noisy
 MAP_INFLATE_CM = 0          # keep the car's centre this far from walls when planning (cm). 0 = automatic
                             # (half the car's width + 4 cm). Bigger = safer, but needs wider gaps
-MAP_MATCH_MIN_GAIN = 12.0   # how much better a scan must fit the map before the position is corrected
+MAP_MATCH_OK = 0.35         # a scan that fits the map at least this well corrects the car's position
+MAP_ADD_OK = 0.45           # ... and at least this well is also added to the map (stops the map smearing)
 ROUTE_CM_PER_SEC = 20       # how far the car drives in 1 second  (calibrate.py finds this)
 ROUTE_DEG_PER_SEC = 90      # how many degrees it spins in 1 second (calibrate.py finds this)
 ROUTE_TRIM = 0              # car drifts to the LEFT? make this bigger (try 3). drifts RIGHT? use -3
@@ -176,10 +194,10 @@ HOME_TOLERANCE_CM = 6       # back at A when within this distance of the real st
 HOME_MAX_TRIES = 3          # drive the last bit again up to this many times
 ROUTE_ARRIVE_CM = 4         # arrived when this close to B
 ROUTE_WAYPOINT_CM = 15      # on the way: next corner of the path when this close to one
-ROUTE_AVOID_CM = 15         # something this close to the FRONT of the car = go round it
-ROUTE_SIDE_MARGIN_CM = 3    # keep this much space beside the car as well
+ROUTE_AVOID_CM = 10         # something this close to the FRONT of the car = go round it
+ROUTE_SIDE_MARGIN_CM = 2    # keep this much space beside the car as well
 ROUTE_SIDESTEP_CM = 35      # after turning away, drive this far to get past the obstacle
-ROUTE_BACKUP_CM = 15        # no room to turn? back up this far first
+ROUTE_BACKUP_CM = 8         # no room to turn? back up this far first
 ROUTE_REAIM_DEG = 10        # re-aim at B if the car points more than this away
 ROUTE_MAX_AVOIDS = 8        # give up after going round this many obstacles
 ROUTE_SPIN_CHECK = True     # turn on the spot only if nothing is touching the car

@@ -25,6 +25,26 @@ except ImportError:
     IMX500 = None
 
 
+# colour name -> list of HSV ranges (OpenCV: hue 0-179). Pick a paper colour that is NOT
+# anywhere else in your area (no red suitcase if you use red paper).
+COLOURS = {
+    "red":    [((0, 120, 70), (8, 255, 255)), ((170, 120, 70), (179, 255, 255))],
+    "orange": [((9, 140, 120), (20, 255, 255))],
+    "yellow": [((21, 120, 120), (34, 255, 255))],
+    "green":  [((40, 80, 50), (85, 255, 255))],
+    "blue":   [((95, 120, 50), (130, 255, 255))],
+    "pink":   [((140, 70, 90), (169, 255, 255))],
+}
+
+
+def colour_mask(hsv, name):
+    mask = None
+    for lo, hi in COLOURS[name]:
+        m = cv2.inRange(hsv, np.array(lo, np.uint8), np.array(hi, np.uint8))
+        mask = m if mask is None else (mask | m)
+    return mask
+
+
 class Camera(threading.Thread):
     def __init__(self):
         super().__init__(daemon=True)
@@ -60,6 +80,7 @@ class Camera(threading.Thread):
         self.picam2.start(cfg, show_preview=False)
 
         self.jpeg = None          # latest frame for the web stream
+        self.markers = {}         # colour -> {"cx": -1..1 (left..right), "area": 0..1, "t": time}
         self.detections = []      # list of (label, score, (x, y, w, h)) in pixels
         self.blocked = False      # big object in front?
         self.block_side = None    # "left" or "right" = which half the object is in
@@ -99,7 +120,8 @@ class Camera(threading.Thread):
 
             if self.imx500:
                 try:
-                    self.detections = self._parse(md)
+                    self.detections = [dt for dt in self._parse(md)
+                                       if not config.CAMERA_LABELS or dt[0] in config.CAMERA_LABELS]
                 except Exception:
                     self.detections = []
 
@@ -121,10 +143,45 @@ class Camera(threading.Thread):
 
             if frame.ndim == 3 and frame.shape[2] == 4:
                 frame = frame[:, :, :3]
+            try:
+                if config.MARKERS_ENABLED:
+                    self._find_markers(frame)
+            except Exception as e:
+                print("[camera] marker error:", e)
             ok, buf = cv2.imencode(".jpg", np.ascontiguousarray(frame),
                                    [cv2.IMWRITE_JPEG_QUALITY, 70])
             if ok:
                 self.jpeg = buf.tobytes()
+
+    def _find_markers(self, frame):
+        """look for the coloured papers (config.MARKER_A_COLOUR / MARKER_B_COLOUR) and draw a box on them"""
+        H, W = frame.shape[:2]
+        small = cv2.resize(frame, (160, 120))
+        hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+        for tag, name in (("B", config.MARKER_B_COLOUR), ("A", config.MARKER_A_COLOUR)):
+            mask = colour_mask(hsv, name)
+            mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+            cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            if not cnts:
+                continue
+            c = max(cnts, key=cv2.contourArea)
+            area = cv2.contourArea(c) / (160.0 * 120.0)
+            if area < config.MARKER_MIN_AREA:
+                continue
+            x, y, w, h = cv2.boundingRect(c)
+            cx = (x + w / 2.0) / 80.0 - 1.0
+            self.markers[name] = {"cx": cx, "area": area, "t": time.time()}
+            sx, sy = W / 160.0, H / 120.0
+            cv2.rectangle(frame, (int(x * sx), int(y * sy)), (int((x + w) * sx), int((y + h) * sy)), (255, 255, 255), 3)
+            cv2.putText(frame, "point %s (%s)" % (tag, name), (int(x * sx), max(18, int(y * sy) - 6)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+
+    def marker(self, name, max_age=0.6):
+        """the coloured paper if the camera saw it in the last max_age seconds, else None"""
+        m = self.markers.get(name)
+        if m and time.time() - m["t"] < max_age:
+            return m
+        return None
 
     def stop(self):
         self.running = False
