@@ -1,110 +1,194 @@
-# RC Robot - Raspberry Pi 4 Model B (final hardware)
+# 🤖 Faizy CAR – Autonomous RC Robot
 
-Hardware: 2 x 15 A motor drivers, RPLIDAR A1, Pi AI camera, APDS-9960 gesture sensor,
-MAX9814 microphone (MCP3008). No GPS, no ultrasonic, no battery sensor.
+A Raspberry Pi 5 robot car with a 360° RPLIDAR A1. You can drive it from your phone, let it avoid obstacles by itself, or send it to a GPS point. It also responds to hand swipes and claps.
 
-## What each file does
-| File | What it does |
+---
+
+## ✨ Features
+
+- **Phone control** – a web dashboard with a live radar, camera video, a drive pad and status
+- **Autonomous mode** – avoids obstacles using the 360° LiDAR
+- **Waypoint mode** – drives to a GPS location (NEO-M9N)
+- **AI camera** – object detection with the Raspberry Pi AI Camera (IMX500)
+- **Gesture control** – hand swipes over the APDS-9960 change the mode
+- **Clap to stop** – a MAX9814 microphone acts as a sound e-stop
+- **Battery protection** – slows down when the battery is low and stops when it is critical
+- **Safety stops** – stops if commands stop arriving or the LiDAR fails
+
+---
+
+## 🧰 Hardware
+
+| Part | Purpose |
 |---|---|
-| `config.py` | ALL settings. Wheel directions are here (3 lines) |
-| `gpio.py` | Finds the Pi GPIO chip by itself |
-| `motors.py` | Drives the wheels. Run alone = quick 8-move test |
-| `motor_test.py` | Asks what you see and tells you the 3 lines for `config.py` |
-| `lidar.py` | RPLIDAR A1. Run alone = see Front / Left / Right distances |
-| `camera.py` | AI camera. Run alone = prints what it sees |
-| `gesture.py` | Hand swipes. Run alone = test |
-| `microphone.py` | Detects ONLY a clap or an alarm tone. Run alone = shows why each sound was accepted or ignored |
-| `navigation.py` | AUTO (avoid obstacles) and A to B brain |
-| `a_to_b.py` | A to B on its own (without the web page) |
-| `delivery.py` | Delivery: go, wait, turn round, come back |
-| `mapper.py` | Builds the real map from the LiDAR, keeps the position right, plans the path |
-| `route.py` | Map delivery: turn + drive along the path, go round obstacles |
-| `lidar_check.py` | Makes the LiDAR's front = the car's front (saves LIDAR_ANGLE_OFFSET / LIDAR_FLIPPED) |
-| `calibrate.py` | Measures cm per second and degrees per second for the map delivery |
-| `sound_check.py` | Loud sound = pause + photo + log |
-| `battery_study.py`, `battery_report.py` | Run timer + graph for the report |
-| `main.py` | **RUN THIS.** Web page with W A S D inside it |
-| `setup.sh` | Install libraries (once) |
+| Raspberry Pi 5 | Main controller |
+| RPLIDAR A1 (USB) | 360° obstacle detection |
+| L298N motor driver + 2 DC motors | Drive |
+| Raspberry Pi AI Camera (IMX500) | Object detection + video |
+| u-blox NEO-M9N GPS (UART) | Position for waypoint mode |
+| APDS-9960 (I2C) | Gesture sensor |
+| MAX9814 microphone | Clap detection |
+| MCP3008 ADC (SPI) | Reads microphone and battery voltage |
+| XW LiPo 2S 7.4 V 7000 mAh | Battery |
+| HW-688 buck converter | 5 V supply for the Pi |
+| Fuse F1 (7.5 A) + switch SW1 | Protection and power switch |
 
-## Step 1 - check the wheels (do this first)
-1. Put the car on a box so the wheels are in the air. Stop `main.py`.
-2. Run `motors.py`. "BOTH forward" must drive the car FORWARD, "spin left" must turn LEFT.
-3. If anything is wrong, run `motor_test.py`. Part 1 switches each of the 4 direction pins on
-   for 2 seconds and asks what you saw. Part 2 finds which driver PWM pin each side uses.
-   It writes the result into `config.py` for you.
-4. Run `motors.py` again to check.
+---
 
-Wheel directions are fixed ONLY in `config.py` (LEFT_FWD_PIN, LEFT_BACK_PIN,
-RIGHT_FWD_PIN, RIGHT_BACK_PIN and SPEED_MODE).
+## 📁 Project Structure
 
-On this car the two drivers stop if both "forward" pins (or both "backward" pins) are ON
-at the same moment. So when BOTH wheels go the same way, `motors.py` makes the left and
-right side take turns 100 times a second (`SAME_DIRECTION_MODE = "slice"` in `config.py`).
-Both wheels turn, at roughly half power each. If the wiring is ever fixed, set it to `"static"`.
+```
+rc_robot/
+├── config.py        # All pins and settings (change things here only)
+├── gpio.py          # Finds the right GPIO chip automatically (gpiochip15 on the Pi 5)
+├── motors.py        # L298N motor control with PWM speed
+├── lidar.py         # RPLIDAR A1 – front / left / right zones
+├── gps.py           # NEO-M9N GPS over UART
+├── gesture.py       # APDS-9960 hand swipes
+├── microphone.py    # MAX9814 via MCP3008 – clap = stop
+├── camera.py        # AI Camera object detection + video stream
+├── battery.py       # LiPo voltage (MCP3008 CH1) + Pi 5 V check
+├── navigation.py    # Autonomous logic (obstacle avoidance, GPS waypoint)
+├── main.py          # Runs everything + web server  ← run this
+├── both_test.py     # Quick test: both wheels forward, then backward
+├── setup.sh         # Installs libraries, enables I2C/SPI/UART (run once)
+└── web/
+    └── index.html   # Phone dashboard
+```
 
-## Step 2 - check the LiDAR sides
-Run `lidar.py`. Hand in front -> Front drops. Hand on the car's left -> Left drops.
-If not, change `LIDAR_ANGLE_OFFSET` or `LIDAR_FLIPPED` in `config.py`.
+Every module except `config.py`, `gpio.py` and `navigation.py` can be run on its own for testing.
 
-## Step 3 - run everything
-Run `main.py`. Open `http://<pi-ip>:5000` in the browser.
-Keys: **W** forward, **S** back, **A** left, **D** right, **Space** stop.
-Look at the "Mode and status" box. If a key does nothing, the box says why.
-Examples: "blocked in front (12 cm)", "LiDAR not working", "manual - waiting for a key".
+---
 
-## Modes
-- **manual** - W A S D. Forward is blocked if something is closer than `MANUAL_BLOCK_CM`.
-- **auto** - drives by itself, avoids obstacles.
-- **A to B** - waits 3 s, drives to the object in front, stops 30 cm from it.
-- **delivery** - like A to B, then waits for a hand swipe or the Received button,
-  turns round (`DELIVERY_TURN_SECONDS`) and drives back the same time.
-- **stop** - motors off.
+## 🚀 Getting Started
 
-Swipes: UP = auto, DOWN = stop, LEFT = manual, RIGHT = A to B (change in `config.py`).
-A CLAP or an ALARM tone = pause + photo (press Resume, or wait 10 s). Talking, music, motors and knocks are ignored. Test with `microphone.py` - it says why each sound was accepted or ignored. Too many false alarms? Raise `CLAP_THRESHOLD` or set `CLAP_COUNT = 2` (double clap).
+### 1. Install
 
-## URLs for a phone app
-`/drive?l=60&r=60` (-100..100), `/cmd/forward` `/cmd/backward` `/cmd/left` `/cmd/right` `/cmd/stop`,
-`/mode/manual` `/mode/auto` `/mode/a2b` `/mode/delivery` `/mode/stop`, `/status`, `/video`.
-Battery study: `/study/start?label=speed 60&v=7.9` and `/study/stop?v=7.2`
-(v = battery volts measured with the multimeter).
+Copy the `rc_robot` folder to the Pi (for example, the Desktop). Then open a terminal (in Thonny: **Tools → Open system shell**) and run:
 
-## Logs
-`logs/deliveries.csv`, `logs/sound_events.csv`, `logs/photos/`, `logs/battery_runs/`.
+```bash
+cd ~/Desktop/rc_robot && bash setup.sh
+sudo reboot
+```
 
+### 2. Test each part
 
-## Delivery to a point you tap on the map (real LiDAR map)
+Test one at a time (in Thonny, open the file and press **Run**), in this order:
 
-1. **Measure the car** (tape measure, from the CENTRE of the LiDAR) and set these in `config.py`:
-   `CAR_FRONT_CM` (to the very front of the car / bin), `CAR_BACK_CM` (to the very back),
-   `CAR_HALF_WIDTH_CM` (to the outside of a wheel).
-2. Stop `main.py`, then run `python3 calibrate.py` once (same floor, same battery).
-3. Put the car at A (point A = where the car stands when you start), run `python3 main.py` and open the page.
-4. The **Delivery** card draws the REAL map from the LiDAR: black = walls and boxes, white = free floor,
-   grey = not seen yet. Wait 2-3 seconds. To see more, drive the car round with W A S D - the map grows.
-5. Tap a free place on the map for **B**. The yellow line is the path round the obstacles.
-   "Cannot go to B" means B is on a wall/box, too close to one, outside the room, or there is no way to it.
-6. Press **Start delivery to B**. The car waits 3 s, drives the path, and waits at B. Swipe a hand over the
-   gesture sensor (or press **Received**) and it drives back to A.
-7. If you pick the car up and put it somewhere else, press **New map here (car = A)**.
+1. `battery.py`
+2. `motors.py`
+3. `lidar.py`
+4. `gesture.py`
+5. `microphone.py`
+6. `camera.py`
+7. `gps.py` (do this outside so it can see the sky)
+8. `main.py`
 
-How it works: each LiDAR scan is added to the map and lined up with the map, which keeps the car's position
-right (there are no wheel sensors). A\* search plans the path (`MAP_INFLATE_CM` = how far the car keeps from walls).
-The LiDAR safety zone (yellow box) still stops / steers the car if something new appears.
-Front / Left / Right numbers are measured from the EDGE of the car (0 = touching).
-Every delivery is added to `logs/deliveries.csv`.
+### 3. Run the robot
 
-## "manual - blocked in front" and the car will not move
-W A S D stops the car when the LiDAR sees something less than `MANUAL_BLOCK_CM` (8 cm) from the FRONT of the car.
-The thing that blocks is drawn with a RED circle on the map. To drive away anyway: hold SHIFT while you press W/S,
-or untick "Safety stop" under the W A S D keys. Check `CAR_FRONT_CM`, `CAR_BACK_CM`, `CAR_HALF_WIDTH_CM` in `config.py`
-(measured from the centre of the LiDAR) - if they are too small, the car's own body can look like an obstacle.
+```bash
+python3 main.py
+```
 
-## Delivery done
-At B, hold your hand 2-5 cm over the gesture sensor (a swipe also works) or press **Received**.
-The terminal prints `DELIVERY DONE - going back to point A`, the page shows it in the white banner above the map,
-and the car drives back to A. If the hand is not noticed, lower `DELIVERY_HAND_NEAR` in `config.py` (try 80).
+The shell prints an address like `http://<pi-ip>:5000`. Open it on a phone that is on the **same Wi-Fi**.
 
-## The car hits things / the map looks wrong
-Run `python3 lidar_check.py` first (box in front, then box on the right). If the LiDAR is mounted turned round,
-the car looks for obstacles behind it while it drives forward. Check after: hand in front of the car -> "Front" goes down.
+---
+
+## 📱 Web API
+
+| Action | Endpoint |
+|---|---|
+| Drive | `/cmd/forward`, `/cmd/backward`, `/cmd/left`, `/cmd/right`, `/cmd/stop` (optional `?speed=70`) |
+| Tank drive | `/drive?l=60&r=60` (each from -100 to 100) |
+| Change mode | `/mode/manual`, `/mode/auto`, `/mode/waypoint`, `/mode/stop` |
+| Set GPS target | `/waypoint?lat=51.7520&lon=-0.2400` or `/waypoint?here=1` |
+| Video (MJPEG) | `/video` |
+| Status (JSON) | `/status` |
+| LiDAR scan (JSON, 360 values in cm) | `/scan` |
+
+> **Manual mode safety:** the robot stops if no command arrives for 1 second. The dashboard repeats the command while a button is held. If your own app sends only one command per press, set `MANUAL_TIMEOUT = 0` in `config.py`.
+
+---
+
+## ✋ Gestures and Sound
+
+| Input | Action |
+|---|---|
+| Swipe UP | Auto mode |
+| Swipe DOWN | Stop |
+| Swipe LEFT | Manual mode |
+| Swipe RIGHT | Waypoint mode |
+| Loud clap | Stop |
+
+Gesture mapping can be changed in `config.py`. Tune `CLAP_THRESHOLD` by running `microphone.py` and watching the values.
+
+---
+
+## 📡 LiDAR
+
+- Plug the RPLIDAR A1 USB adapter into any USB port. It appears as `/dev/ttyUSB0`.
+- Run `lidar.py` and hold your hand in front of the robot. The **Front** value should drop.
+- If **Left** or **Right** drops instead, change `LIDAR_ANGLE_OFFSET` in `config.py` (try `90`, `180` or `270`).
+- If the LiDAR stops sending data, AUTO and WAYPOINT modes pause the motors for safety.
+- The dashboard shows a live radar view of the scan.
+
+---
+
+## 🔋 Power
+
+**Battery:** XW LiPo 2S 7.4 V 7000 mAh, protected by a 7.5 A fuse (F1) and switch (SW1).
+
+**Pi supply (HW-688 buck converter):**
+- **Input:** blue terminal next to the 100 µF 50 V capacitor (battery, after F1 and SW1)
+- **Output:** USB-A port → USB-A to USB-C cable → Pi 5 power port
+- **Common ground:** wire from the HW-688 output GND (blue terminal by the 470 µF capacitor) to Pi GND (pin 6), so the Pi and the L298N share ground
+
+> ⚠️ Before connecting the Pi, check the HW-688 output with a multimeter. It must read **5.0–5.2 V**.
+
+**Battery voltage sense (voltage divider):**
+
+```
+Battery + ── R1 (20 kΩ) ──┬── MCP3008 CH1
+                          │
+                     R2 (10 kΩ)
+                          │
+                         GND
+```
+
+| Battery voltage (for 5 s) | Behaviour |
+|---|---|
+| ≤ 7.0 V | Warning, robot drives slower |
+| ≤ 6.6 V | Robot stops and stays stopped |
+
+Always charge with a LiPo **balance** charger.
+
+---
+
+## 🛠️ Troubleshooting
+
+### "Camera off – No camera found"
+1. Power off the Pi. Re-seat the ribbon cable at both ends (camera and the Pi CAM/DISP port). On the Pi 5 connector, the metal contacts face the board.
+2. Power on and run:
+   ```bash
+   rpicam-hello --list-cameras
+   ```
+3. It should list `imx500`. If nothing is listed, the cable or port is the problem.
+4. If the camera is listed but AI detection fails:
+   ```bash
+   sudo apt install -y imx500-all
+   sudo reboot
+   ```
+
+### Battery shows "Check wiring" or 9.9 V
+9.9 V is the highest value the ADC can show. Either:
+- the MCP3008 is not answering – check DIN, DOUT, CLK, CS, 3.3 V and GND, **or**
+- CH1 is getting more than 3.3 V – R1 and R2 are probably swapped.
+
+### Wheels not moving
+Run `both_test.py` to check that both wheels go forward, then backward. If one goes the wrong way, swap that motor's two wires on the L298N.
+
+---
+
+## 👥 Authors
+
+Aarthi and Faizal – BEng Robotics & Artificial Intelligence, University of Hertfordshire.
