@@ -30,10 +30,6 @@ class Camera(threading.Thread):
         super().__init__(daemon=True)
         if Picamera2 is None:
             raise RuntimeError("picamera2 is not installed")
-        if not Picamera2.global_camera_info():
-            raise RuntimeError(
-                "No camera found. Check the ribbon cable (both ends, contacts the right way), "
-                "then run in a terminal:  rpicam-hello --list-cameras")
 
         self.imx500 = None
         self.labels = None
@@ -53,10 +49,7 @@ class Camera(threading.Thread):
                 self.imx500 = None
 
         cam_num = self.imx500.camera_num if self.imx500 else 0
-        try:
-            self.picam2 = Picamera2(cam_num)
-        except Exception as e:
-            raise RuntimeError("Camera could not be opened (%s)" % e)
+        self.picam2 = Picamera2(cam_num)
         fps = getattr(self.intr, "inference_rate", None) or 30
         cfg = self.picam2.create_preview_configuration(
             main={"format": "RGB888", "size": config.CAMERA_SIZE},

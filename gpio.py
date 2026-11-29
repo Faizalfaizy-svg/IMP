@@ -1,5 +1,5 @@
 # =====================================================================
-#  gpio.py  -  opens the Pi 5 GPIO chip with lgpio.
+#  gpio.py  -  opens the Pi GPIO chip (Pi 4 or Pi 5) with lgpio.
 #  It FINDS the right chip by itself (on this Pi it was gpiochip15,
 #  "pinctrl-rp1"), so no chip number needs typing anywhere.
 # =====================================================================
@@ -93,7 +93,7 @@ def write(pin, value):
 
 
 def read(pin):
-    # no lock here: reads are fast
+    # no lock here: reads are fast and the ultrasonic code calls this a lot
     return lgpio.gpio_read(handle(), pin)
 
 

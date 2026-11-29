@@ -157,6 +157,10 @@ class Lidar(threading.Thread):
 
 # ------------------------- TEST -------------------------------------
 if __name__ == "__main__":
+    print("Hold your hand in FRONT of the car: Front must drop.")
+    print("Then hold it on the car's LEFT side: Left must drop.")
+    print("If Front is wrong  -> change LIDAR_ANGLE_OFFSET in config.py (90, 180 or 270).")
+    print("If only Left/Right are swapped -> set LIDAR_FLIPPED = True in config.py.\n")
     lid = Lidar()
     print("LiDAR health:", ["good", "warning", "error"][min(lid.health, 2)])
     lid.start()

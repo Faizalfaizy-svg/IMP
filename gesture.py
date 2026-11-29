@@ -25,6 +25,8 @@ class GestureSensor(threading.Thread):
         super().__init__(daemon=True)
         self.on_gesture = on_gesture
         self.last = None
+        self.near = 0
+        self.near_t = 0.0
         self.running = True
         self.bus = SMBus(config.I2C_BUS)
         self.addr = config.APDS_ADDR
@@ -103,6 +105,15 @@ class GestureSensor(threading.Thread):
             except OSError:
                 g = None
                 time.sleep(0.5)
+            if not g:
+                try:
+                    near = self._r(0x9C)          # PDATA: proximity, bigger = hand closer
+                except OSError:
+                    near = 0
+                self.near = near
+                if near >= config.DELIVERY_HAND_NEAR and time.time() - self.near_t > 1.5:
+                    self.near_t = time.time()
+                    g = "NEAR"
             if g:
                 self.last = g
                 if self.on_gesture:

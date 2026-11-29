@@ -1,19 +1,22 @@
 # =====================================================================
-#  navigation.py  -  the autonomous "brain".
-#  Combines LiDAR + camera + GPS and returns motor speeds.
+#  navigation.py  -  the autonomous "brain" (LiDAR + camera only).
 #
-#  Priority order (highest first):
+#  Two parts:
+#   Navigator  - AUTO mode: drive forward and avoid obstacles.
+#   AToB       - A to B mode: drive straight to the object in front
+#                (point B), stay in the middle between the walls, stop.
+#                DELIVERY also uses AToB.
+#
+#  Navigator priority (highest first):
 #    1. finish an escape move (reverse, then turn) if one is running
 #    2. front obstacle very close  -> start escape move
 #    3. front obstacle near / camera sees big object -> steer away
 #    4. side wall too close -> veer away from it
-#    5. WAYPOINT mode -> steer towards GPS target
-#    6. otherwise -> drive forward
+#    5. otherwise -> drive forward
 # =====================================================================
 import time
 
 import config
-from gps import bearing_deg, distance_m
 
 
 def clamp(v, lo=-100, hi=100):
@@ -25,13 +28,11 @@ class Navigator:
         self.phase = None       # None, "reverse" or "turn"
         self.phase_end = 0.0
         self.turn_dir = 1       # 1 = turn right, -1 = turn left
-        self.arrived = False
 
     def reset(self):
         self.phase = None
-        self.arrived = False
 
-    def step(self, mode, dist, cam=None, gps=None, waypoint=None):
+    def step(self, dist, cam=None):
         """Returns (left_speed, right_speed, reason_text)."""
         now = time.time()
         f, l, r = dist["front"], dist["left"], dist["right"]
@@ -72,25 +73,71 @@ class Navigator:
         if r < config.SIDE_DIST:
             return S // 2, S, "wall on right - veer left"
 
-        # 5. GPS waypoint
-        if mode == "waypoint":
-            if not waypoint:
-                return 0, 0, "no waypoint set"
-            if not (gps and gps.has_fix()):
-                return 0, 0, "waiting for GPS fix"
-            d = distance_m(gps.lat, gps.lon, waypoint[0], waypoint[1])
-            if d < config.WAYPOINT_RADIUS_M:
-                self.arrived = True
-                return 0, 0, "arrived at waypoint"
-            target = bearing_deg(gps.lat, gps.lon, waypoint[0], waypoint[1])
-            heading = gps.heading()
-            if heading is None:
-                # need to move to know which way we face
-                return SL, SL, "%.0f m to go - moving to get GPS heading" % d
-            err = (target - heading + 540) % 360 - 180   # -180..180, + = target is to the right
-            steer = clamp(err * config.STEER_GAIN, -40, 40)
-            return clamp(S + steer), clamp(S - steer), \
-                "%.0f m to go, heading error %.0f deg" % (d, err)
-
-        # 6. clear road
+        # 5. clear road
         return S, S, "path clear - forward"
+
+
+class AToB:
+    """Drive forward to point B (the object in front) and stop there.
+
+    Call start(d) once, then step(d) 20 times a second.
+    step() returns (left, right, why). When it is finished, self.done is True
+    and self.result holds a one-line summary.
+    """
+
+    def __init__(self):
+        self.done = False
+        self.result = ""
+        self.ended_because = ""
+        self.t0 = 0.0
+        self.start_front = 0.0
+        self.run_seconds = 0.0
+
+    def start(self, d):
+        self.done = False
+        self.result = ""
+        self.ended_because = ""
+        self.t0 = time.time()
+        self.start_front = d["front"]
+        self.run_seconds = 0.0
+
+    def step(self, d, stop_cm=None, max_time=None):
+        stop_cm = config.A2B_STOP_CM if stop_cm is None else stop_cm
+        max_time = config.A2B_MAX_TIME if max_time is None else max_time
+        t = time.time() - self.t0
+        f, l, r = d["front"], d["left"], d["right"]
+        delay = config.A2B_START_DELAY
+        if t < delay:
+            return 0, 0, "A to B: starting in %d s (front %.0f cm)" % (delay - t + 0.99, f)
+        run = t - delay
+        self.run_seconds = run
+        end = None
+        if f <= stop_cm:
+            end = "reached B"
+        elif run > max_time:
+            end = "time limit"
+        if end:
+            self.done = True
+            self.ended_because = end
+            self.result = ("A to B finished (%s): %.1f s, front %.0f cm to %.0f cm, about %.0f cm driven"
+                           % (end, run, self.start_front, f, max(0.0, self.start_front - f)))
+            return 0, 0, self.result
+        speed = config.SLOW_SPEED if f < config.A2B_SLOW_CM else config.DRIVE_SPEED
+        return self._centred(speed, l, r) + ("A to B: driving, front %.0f cm" % f,)
+
+    @staticmethod
+    def _centred(speed, l, r):
+        """left/right wheel speeds that keep the car in the middle of two walls"""
+        steer = 0
+        if l < config.A2B_SIDE_LIMIT and r < config.A2B_SIDE_LIMIT:
+            steer = clamp((r - l) * config.A2B_STEER_GAIN,
+                          -config.A2B_MAX_STEER, config.A2B_MAX_STEER)
+        return speed + steer, speed - steer
+
+    def drive_back(self, d, seconds_left, stop_cm=None):
+        """Used by DELIVERY: drive straight for a set time, stop early if blocked."""
+        stop_cm = config.STOP_DIST if stop_cm is None else stop_cm
+        if d["front"] <= stop_cm:
+            return 0, 0, "Returning: something in front (%.0f cm) - stopped" % d["front"], True
+        l, r = self._centred(config.DRIVE_SPEED, d["left"], d["right"])
+        return l, r, "Returning: %.0f s left" % max(0, seconds_left), False
