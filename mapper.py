@@ -124,7 +124,7 @@ class GridMap:
                     np.maximum(field, np.roll(np.roll(occ, dy, 0), dx, 1) * w, out=field)
         return field, known, int(occ.sum())
 
-    def match(self, pose, scan, wide=False):
+    def match(self, pose, scan, wide=False, huge=False):
         """Line the scan up with the map.  Returns (best_pose, quality 0..1).
         quality = how much of the scan lies on walls already in the map (0.5+ = a good fit).
         wide = search further (after a turn, when the heading may be well off)."""
@@ -162,8 +162,12 @@ class GridMap:
             # rank by how many points sit on walls; quality only counts the part of the room already mapped
             return v.sum(axis=1), v.sum(axis=1) / np.maximum(kn.sum(axis=1), 1), kn.sum(axis=1)
 
-        stages = ((30.0, 5.0, 24.0, 3.0), (6.0, 2.0, 4.0, 1.0), (2.0, 1.0, 1.0, 0.5)) if wide else \
-                 ((12.0, 4.0, 8.0, 2.0), (4.0, 1.0, 2.0, 0.5))
+        if huge:     # lost: look up to 60 cm and 70 degrees away
+            stages = ((60.0, 10.0, 70.0, 5.0), (10.0, 3.0, 6.0, 1.5), (3.0, 1.0, 1.5, 0.5))
+        elif wide:
+            stages = ((30.0, 5.0, 24.0, 3.0), (6.0, 2.0, 4.0, 1.0), (2.0, 1.0, 1.0, 0.5))
+        else:
+            stages = ((12.0, 4.0, 8.0, 2.0), (4.0, 1.0, 2.0, 0.5))
         q = 0.0
         for span, step, rspan, rstep in stages:
             a = np.arange(-span, span + 0.01, step, dtype=np.float32)
@@ -175,7 +179,7 @@ class GridMap:
             # wall every position fits equally well, and then the wheel estimate must win
             move = np.hypot(c[:, 0] - x, c[:, 1] - y)
             turn = np.abs((c[:, 2] - h + 180.0) % 360.0 - 180.0)
-            rank = tot / len(rr) - 0.004 * move - 0.008 * turn
+            rank = tot / len(rr) - (0.001 if huge else 0.004) * move - (0.002 if huge else 0.008) * turn
             i = int(np.argmax(rank))
             best, q = c[i], float(qual[i])
             if nk[i] < 30:

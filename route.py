@@ -20,6 +20,7 @@
 #  The car's size (CAR_FRONT_CM, CAR_BACK_CM, CAR_HALF_WIDTH_CM) is in config.py.
 # =====================================================================
 import math
+import time
 
 import config
 
@@ -123,8 +124,8 @@ def spin_room(pts, err=360.0, step=8.0, extra=0.0):
     The car's body is turned a little at a time and checked against every LiDAR dot."""
     if not pts:
         return True
-    hl = half_len() + config.ROUTE_SIDE_MARGIN_CM + extra
-    hw = config.CAR_HALF_WIDTH_CM + config.ROUTE_SIDE_MARGIN_CM + extra
+    hl = half_len() + 1.0 + extra             # turning on the spot: 1 cm spare is enough
+    hw = config.CAR_HALF_WIDTH_CM + 1.0 + extra
     n = max(1, int(math.ceil(abs(err) / step)))
     sign = 1 if err >= 0 else -1
     for k in range(1, n + 1):
@@ -187,6 +188,10 @@ class Route:
         self.after_reverse = "aim"
         self.tick = 0
         self.flips = 0
+        self.tried_other = False
+        self.backups = 0
+        self.chunk = 0.0
+        self.pause_until = 0.0
         self.last_sign = 0
 
     # ----- builders -----
@@ -287,7 +292,12 @@ class Route:
                 if self.avoids > config.ROUTE_MAX_AVOIDS:
                     return self._fail("could not find a way round the obstacle - gave up")
                 self.avoid_dir = pass_side(pts)                  # go round the shorter way
+                self.tried_other = False
                 self.mark = pose
+                if pts is not None and tail_gap(pts) >= 8:
+                    self.after_reverse = "avoid"               # first back away from it, then turn
+                    self.state = "reverse"
+                    return 0, 0, "%s: obstacle %.0f cm ahead - backing up" % (self.label, gap), False
                 self.state = "avoid"
             else:
                 l, r = self._go()
@@ -296,12 +306,21 @@ class Route:
 
         # ------------------------------------------------------ avoid: spin away
         if self.state == "avoid":
-            turned = abs(wrap(h - self.mark[2]))
+            turned = self.avoid_dir * wrap(h - self.mark[2])
+            if turned < -30:
+                turned += 360                    # turned more than half a circle
             if gap >= config.ROUTE_AVOID_CM + 30:
                 self.mark = pose
                 self.state = "sidestep"
-            elif turned > 120:
-                return self._fail("no way round the obstacle - gave up")
+            elif turned > (240 if self.tried_other else 120):
+                if self.tried_other:
+                    return self._fail("no way round the obstacle - gave up")
+                self.tried_other = True                         # try the other side
+                self.avoid_dir = -self.avoid_dir
+                self.mark = pose
+                self.after_reverse = "avoid"
+                self.state = "reverse"
+                return 0, 0, "%s: no way on this side - backing up, trying the other side" % self.label, False
             else:
                 return self._turn_safely(self.avoid_dir * 60, pts,
                                          "%s: obstacle %.0f cm ahead - turning %s" % (
@@ -340,24 +359,43 @@ class Route:
     def _turn_safely(self, err, pts, why, pose):
         """spin towards err (deg, + = right) - but only if the car will not touch anything"""
         if config.ROUTE_SPIN_CHECK and not spin_room(pts, err):
-            if tail_gap(pts) >= 15 and self.state != "reverse":
+            # no room to turn this way: maybe the other way round (the long way) is free
+            other = err - 360.0 if err > 0 else err + 360.0
+            if spin_room(pts, other):
+                err = other
+            elif tail_gap(pts) >= 15 and self.state != "reverse" and self.backups < 2:
+                self.backups += 1
                 self.after_reverse = self.state
                 self.mark = pose
                 self.state = "reverse"
                 return 0, 0, "%s: no room to turn - backing up" % self.label, False
-            if self.wait_t is None:
-                self.wait_t = 0
-            self.wait_t += 1.0 / config.LOOP_HZ
-            if self.wait_t > config.ROUTE_BLOCK_WAIT:
-                return self._fail("no room to turn - move the car away from the walls")
-            return 0, 0, "%s: no room to turn - waiting" % self.label, False
+            else:
+                return self._no_room()
         self.wait_t = None
+        self.backups = 0
+        now = time.time()
+        if now < self.pause_until:
+            return 0, 0, why + " (checking direction)", False
+        if abs(err) > config.ROUTE_SLOW_TURN_DEG:
+            self.chunk += config.ROUTE_DEG_PER_SEC / float(config.LOOP_HZ)
+            if self.chunk >= config.ROUTE_TURN_CHUNK_DEG:          # a big turn: stop for a moment, let the LiDAR check
+                self.chunk = 0.0
+                self.pause_until = now + config.ROUTE_TURN_PAUSE
         self.tick += 1
         # last part of a turn: short pushes with pauses, so the car does not overshoot
         if abs(err) < config.ROUTE_SLOW_TURN_DEG and self.tick % 3:
             return 0, 0, why, False
         l, r = self._spin(1 if err > 0 else -1)
         return l, r, why, False
+
+    def _no_room(self):
+        if True:
+            if self.wait_t is None:
+                self.wait_t = 0
+            self.wait_t += 1.0 / config.LOOP_HZ
+            if self.wait_t > config.ROUTE_BLOCK_WAIT:
+                return self._fail("no room to turn - move the car away from the walls")
+            return 0, 0, "%s: no room to turn - waiting" % self.label, False
 
     def _wobbling(self, err):
         """the car keeps overshooting left / right: good enough, stop turning"""

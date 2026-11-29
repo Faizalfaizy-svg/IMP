@@ -180,8 +180,8 @@ NOSE_RELATIVE = True     # Front / Left / Right distances are measured from the 
 # and goes round obstacles. Position = estimated from the wheel commands (no GPS).
 # Run  python3 calibrate.py once.  The map is built by the LiDAR - nothing to measure.
 MAP_RES_CM = 5              # the map is made of squares this big (cm)
-MAP_SIZE_CM = 600           # the map covers this width / length (cm) around point A (small prototype area)
-MAP_MAX_RANGE_CM = 250      # only use LiDAR readings closer than this for the map (cm) - far = noisy
+MAP_SIZE_CM = 1000          # the map covers this width / length (cm) around point A (5 m each way)
+MAP_MAX_RANGE_CM = 400      # use LiDAR readings up to this far for the map (cm)
 MAP_INFLATE_CM = 0          # keep the car's centre this far from walls when planning (cm). 0 = automatic
                             # (half the car's width + 4 cm). Bigger = safer, but needs wider gaps
 MAP_MATCH_OK = 0.35         # a scan that fits the map at least this well corrects the car's position
@@ -195,13 +195,16 @@ HOME_MAX_TRIES = 1          # drive the last bit again up to this many times
 ROUTE_NEAR_CM = 25          # this close to the end: never turn round for it (no circling round the point)
 ROUTE_TURN_TOL_DEG = 5      # pointing within this many degrees = good enough
 ROUTE_FINAL_TOL_DEG = 10    # at A: facing the start direction within this = good enough
+ROUTE_TURN_CHUNK_DEG = 40   # big turns are done in pieces of this size with a short stop in between,
+ROUTE_TURN_PAUSE = 1.0      # ... so the LiDAR can check the direction (no getting lost in a U-turn)
+LOST_WAIT_SECONDS = 6       # the scan does not fit the map: stand still up to this long to find the position
 ROUTE_SLOW_TURN_DEG = 25    # last part of a turn is done in short pushes (no overshoot)
 ROUTE_ARRIVE_CM = 10        # arrived when this close to B
 ROUTE_WAYPOINT_CM = 15      # on the way: next corner of the path when this close to one
 ROUTE_AVOID_CM = 10         # something this close to the FRONT of the car = go round it
 ROUTE_SIDE_MARGIN_CM = 2    # keep this much space beside the car as well
 ROUTE_SIDESTEP_CM = 35      # after turning away, drive this far to get past the obstacle
-ROUTE_BACKUP_CM = 8         # no room to turn? back up this far first
+ROUTE_BACKUP_CM = 15        # no room to turn? back up this far first
 ROUTE_REAIM_DEG = 20        # re-aim at B if the car points more than this away
 ROUTE_MAX_AVOIDS = 8        # give up after going round this many obstacles
 ROUTE_SPIN_CHECK = True     # turn on the spot only if nothing is touching the car
