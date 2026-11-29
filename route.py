@@ -185,6 +185,9 @@ class Route:
         self.mark = None          # pose where a sidestep / reverse / avoid spin began
         self.wait_t = None
         self.after_reverse = "aim"
+        self.tick = 0
+        self.flips = 0
+        self.last_sign = 0
 
     # ----- builders -----
     @classmethod
@@ -197,7 +200,7 @@ class Route:
 
     # ----- helpers -----
     def _tol_deg(self):
-        return max(2.0, 0.5 * config.ROUTE_DEG_PER_SEC / config.LOOP_HZ)
+        return max(config.ROUTE_TURN_TOL_DEG, 0.5 * config.ROUTE_DEG_PER_SEC / config.LOOP_HZ)
 
     def _spin(self, sign):
         return sign * config.TURN_SPEED, -sign * config.TURN_SPEED
@@ -239,6 +242,10 @@ class Route:
         dist_goal = math.hypot(self.fx - x, self.fy - y)
         arrived = final_leg and dist <= config.ROUTE_ARRIVE_CM
         tol = self._tol_deg()
+        # very close to the end and it is beside / behind the car: do NOT turn round for a few cm
+        if final_leg and not arrived and dist <= config.ROUTE_NEAR_CM and self.state in ("aim", "go") \
+                and abs(wrap(bearing - h)) > 50:
+            arrived = True
 
         # --- close enough to B, but something is standing at B (a box): that is fine ---
         if (not arrived and gap < config.ROUTE_AVOID_CM and dist_goal < config.ROUTE_AVOID_CM + 30
@@ -253,7 +260,7 @@ class Route:
 
         if self.state == "final":
             err = wrap(self.final_heading - h)
-            if abs(err) <= tol:
+            if abs(err) <= max(tol, config.ROUTE_FINAL_TOL_DEG) or self._wobbling(err):
                 self.finished = True
                 return 0, 0, "%s: arrived" % self.label, True
             return self._turn_safely(err, pts, "%s: turning to face forward" % self.label, pose)
@@ -261,7 +268,8 @@ class Route:
         # ----------------------------------------------------------------- aim
         if self.state == "aim":
             err = wrap(bearing - h)
-            if abs(err) <= tol:
+            if abs(err) <= tol or self._wobbling(err):
+                self.flips, self.last_sign = 0, 0
                 self.state = "go"
             else:
                 return self._turn_safely(err, pts, "%s: turning towards B (%.0f deg to go)" % (
@@ -270,7 +278,8 @@ class Route:
         # ------------------------------------------------------------------ go
         if self.state == "go":
             err = wrap(bearing - h)
-            if abs(err) > config.ROUTE_REAIM_DEG:
+            reaim = config.ROUTE_REAIM_DEG if dist > config.ROUTE_NEAR_CM else 50
+            if abs(err) > reaim:
                 self.state = "aim"
                 return 0, 0, "%s: re-aiming" % self.label, False
             if gap < config.ROUTE_AVOID_CM:
@@ -343,5 +352,20 @@ class Route:
                 return self._fail("no room to turn - move the car away from the walls")
             return 0, 0, "%s: no room to turn - waiting" % self.label, False
         self.wait_t = None
+        self.tick += 1
+        # last part of a turn: short pushes with pauses, so the car does not overshoot
+        if abs(err) < config.ROUTE_SLOW_TURN_DEG and self.tick % 3:
+            return 0, 0, why, False
         l, r = self._spin(1 if err > 0 else -1)
         return l, r, why, False
+
+    def _wobbling(self, err):
+        """the car keeps overshooting left / right: good enough, stop turning"""
+        sign = 1 if err > 0 else -1
+        if self.last_sign and sign != self.last_sign:
+            self.flips += 1
+        self.last_sign = sign
+        if self.flips >= 3:
+            self.flips, self.last_sign = 0, 0
+            return True
+        return False

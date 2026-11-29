@@ -190,15 +190,19 @@ ROUTE_CM_PER_SEC = 20       # how far the car drives in 1 second  (calibrate.py 
 ROUTE_DEG_PER_SEC = 90      # how many degrees it spins in 1 second (calibrate.py finds this)
 ROUTE_TRIM = 0              # car drifts to the LEFT? make this bigger (try 3). drifts RIGHT? use -3
 HOME_SETTLE_SECONDS = 1.0   # at the end, stand still this long so the LiDAR can find the real start point
-HOME_TOLERANCE_CM = 6       # back at A when within this distance of the real start point
-HOME_MAX_TRIES = 3          # drive the last bit again up to this many times
-ROUTE_ARRIVE_CM = 4         # arrived when this close to B
+HOME_TOLERANCE_CM = 12      # back at A when within this distance of the real start point
+HOME_MAX_TRIES = 1          # drive the last bit again up to this many times
+ROUTE_NEAR_CM = 25          # this close to the end: never turn round for it (no circling round the point)
+ROUTE_TURN_TOL_DEG = 5      # pointing within this many degrees = good enough
+ROUTE_FINAL_TOL_DEG = 10    # at A: facing the start direction within this = good enough
+ROUTE_SLOW_TURN_DEG = 25    # last part of a turn is done in short pushes (no overshoot)
+ROUTE_ARRIVE_CM = 10        # arrived when this close to B
 ROUTE_WAYPOINT_CM = 15      # on the way: next corner of the path when this close to one
 ROUTE_AVOID_CM = 10         # something this close to the FRONT of the car = go round it
 ROUTE_SIDE_MARGIN_CM = 2    # keep this much space beside the car as well
 ROUTE_SIDESTEP_CM = 35      # after turning away, drive this far to get past the obstacle
 ROUTE_BACKUP_CM = 8         # no room to turn? back up this far first
-ROUTE_REAIM_DEG = 10        # re-aim at B if the car points more than this away
+ROUTE_REAIM_DEG = 20        # re-aim at B if the car points more than this away
 ROUTE_MAX_AVOIDS = 8        # give up after going round this many obstacles
 ROUTE_SPIN_CHECK = True     # turn on the spot only if nothing is touching the car
 ROUTE_BLOCK_WAIT = 5        # s - cannot move: wait this long, then give up

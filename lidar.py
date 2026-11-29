@@ -136,14 +136,46 @@ class Lidar(threading.Thread):
         return [round(d) if now - t < 0.6 else 0 for d, t in zip(self.bins, self.bin_time)]
 
     # ---------- reading thread ----------
+    def _reopen(self):
+        """the USB cable was knocked / the LiDAR lost power: open the port again
+        (after a re-plug it can come back as /dev/ttyUSB1 etc.)"""
+        import glob
+        import serial
+        try:
+            self.ser.close()
+        except Exception:
+            pass
+        ports = [config.LIDAR_PORT] + sorted(p for p in glob.glob("/dev/ttyUSB*") if p != config.LIDAR_PORT)
+        for port in ports:
+            try:
+                self.ser = serial.Serial(port, config.LIDAR_BAUD, timeout=1)
+                self._send(0x25)
+                time.sleep(0.05)
+                try:
+                    self.ser.dtr = False      # motor on (RPLIDAR A1/A2 USB adapter)
+                except Exception:
+                    pass
+                print("[lidar] reconnected on", port)
+                return True
+            except Exception:
+                continue
+        return False
+
     def run(self):
+        fails = 0
         while self.running:
             try:
                 self._start_scan()
+                fails = 0
                 self._read_loop()
             except Exception as e:
+                fails += 1
                 print("[lidar] restarting scan:", e)
                 time.sleep(0.5)
+                if fails >= 3:                # it keeps failing: re-open the USB port
+                    if not self._reopen():
+                        print("[lidar] cannot find the LiDAR - check the USB cable")
+                        time.sleep(2.0)
 
     def _read_loop(self):
         buf = bytearray()
