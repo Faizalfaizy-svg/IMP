@@ -1,6 +1,6 @@
 
 [**Delivery Obstacle Avoidvance**] https://youtube.com/shorts/5yEXCgGqHQo <br>
-[**Battery Research **] https://youtu.be/OoJtaVr0LFg <br>
+[**Battery Research**] https://youtu.be/OoJtaVr0LFg <br>
 [**delivery Demo**] (https://youtube.com/shorts/Kmgd4XPH4iw) <br>
 [**delivery Demo test 2**] (https://youtu.be/kCpFLUFi-h8) <br>
 [**delivery Demo test 1**] (https://youtube.com/shorts/K4XvGGvdi9k?feature=share) <br>
